@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101a20">
+    <title>Flaven | Bunker Ball</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/socket.io/socket.io.js" defer></script>
+    <script type="module" src="/client.js"></script>
+  </head>
+  <body>
+    <main id="game" aria-label="بازی Bunker Ball">
+      <div id="hud">
+        <div class="brand"><span class="brand-mark">F</span><div><strong>FLAVEN</strong><small>BUNKER BALL</small></div></div>
+        <div class="stats">
+          <div class="stat"><span>جان</span><strong id="health">100</strong></div>
+          <div class="stat"><span>توپ</span><strong id="ammo">5</strong></div>
+          <div class="stat"><span>بازیکن‌ها</span><strong id="players">1</strong></div>
+        </div>
+        <div id="connection" class="connection">در حال اتصال...</div>
+      </div>
+      <div id="crosshair" aria-hidden="true"><i></i><i></i></div>
+      <div id="toast" role="status" aria-live="polite"></div>
+      <section id="welcome" class="panel">
+        <div class="eyebrow">بازی آنلاین چندنفره</div>
+        <h1>به میدان خوش اومدی</h1>
+        <p>با بقیه بازیکن‌ها توپ‌بازی کن، از پناهگاه‌ها برای دفاع استفاده کن و امتیاز بگیر.</p>
+        <div class="controls">
+          <span><kbd>W A S D</kbd> حرکت</span>
+          <span><kbd>ماوس</kbd> چرخش دوربین</span>
+          <span><kbd>کلیک</kbd> پرتاب توپ</span>
+          <span><kbd>E</kbd> برداشتن توپ</span>
+          <span><kbd>Esc</kbd> آزاد کردن ماوس</span>
+        </div>
+        <button id="start" type="button">ورود به بازی</button>
+        <small id="message">برای بازی، ماوس را روی صفحه قفل کن.</small>
+      </section>
+      <div id="hint">برای پرتاب کلیک کن <span>·</span> برای برداشتن توپ E بزن</div>
+    </main>
+    <script>
+      window.addEventListener('load', () => {
+        if (typeof window.io !== 'function') {
+          document.getElementById('message').textContent = 'اتصال بازی بارگذاری نشد؛ صفحه را تازه‌سازی کن.';
+          document.getElementById('start').disabled = true;
+        }
+      });
+    </script>
+  </body>
+</html>
