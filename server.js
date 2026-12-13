@@ -2,7 +2,6 @@ const express = require('express');
 const http = require('http');
 const { Server } = require('socket.io');
 const path = require('path');
-const GamePhysics = require('./public/physics.js');
 
 const app = express();
 const server = http.createServer(app);
@@ -36,14 +35,94 @@ const BUNKERS = RAW_BUNKERS.map((b) => ({
 }));
 
 const BUNKER_WALL_HEIGHT = 1.15;
+const BUNKER_HALF_SIZE = 1.6;
+const WALL_THICKNESS = 0.25;
+const PLAYER_RADIUS = 0.42;
 
 const players = {};
 const balls = [];
 let ballSeq = 1;
 
+function toLocal(x, z, bunker) {
+  const dx = x - bunker.x;
+  const dz = z - bunker.z;
+  // چرخش معکوس -rotY حول محور Y:
+  // x' = x cos(-θ) + z sin(-θ) = x cos θ - z sin θ
+  // z' = -x sin(-θ) + z cos(-θ) = x sin θ + z cos θ
+  const c = Math.cos(bunker.rotY);
+  const s = Math.sin(bunker.rotY);
+  return {
+    lx: dx * c - dz * s,
+    lz: dx * s + dz * c
+  };
+}
+
+function toWorld(lx, lz, bunker) {
+  // چرخش مستقیم +rotY حول محور Y:
+  // x = lx cos θ + lz sin θ
+  // z = -lx sin θ + lz cos θ
+  const c = Math.cos(bunker.rotY);
+  const s = Math.sin(bunker.rotY);
+  return {
+    x: bunker.x + (lx * c + lz * s),
+    z: bunker.z + (-lx * s + lz * c)
+  };
+}
+
+function isInsideBunkerZone(x, z, bunker) {
+  const { lx, lz } = toLocal(x, z, bunker);
+  return Math.abs(lx) <= BUNKER_HALF_SIZE && Math.abs(lz) <= BUNKER_HALF_SIZE;
+}
+
+// برخورد با ۳ دیواره: جلو (lz = -half)، چپ (lx = -half)، راست (lx = +half)
+// پشت (lz = +half) باز است تا بازیکن از پشت وارد شود
+function resolveBunkerCollisions(x, z) {
+  let outX = x;
+  let outZ = z;
+  const half = BUNKER_HALF_SIZE;
+  const minWallDist = WALL_THICKNESS / 2 + PLAYER_RADIUS;
+
+  for (const bunker of BUNKERS) {
+    let { lx, lz } = toLocal(outX, outZ, bunker);
+
+    // بررسی محدوده کلی پناهگاه با حاشیه ایمنی
+    if (Math.abs(lx) <= half + PLAYER_RADIUS + 0.2 && Math.abs(lz) <= half + PLAYER_RADIUS + 0.2) {
+      // ۱. دیواره جلو (lz = -half)
+      if (Math.abs(lx) <= half + WALL_THICKNESS / 2 + PLAYER_RADIUS * 0.6) {
+        const diffFront = lz - (-half);
+        if (Math.abs(diffFront) < minWallDist) {
+          lz = -half + (diffFront >= 0 ? minWallDist : -minWallDist);
+        }
+      }
+
+      // ۲. دیواره چپ (lx = -half)
+      if (lz <= half + PLAYER_RADIUS * 0.5 && lz >= -half - WALL_THICKNESS / 2 - PLAYER_RADIUS * 0.5) {
+        const diffLeft = lx - (-half);
+        if (Math.abs(diffLeft) < minWallDist) {
+          lx = -half + (diffLeft >= 0 ? minWallDist : -minWallDist);
+        }
+      }
+
+      // ۳. دیواره راست (lx = +half)
+      if (lz <= half + PLAYER_RADIUS * 0.5 && lz >= -half - WALL_THICKNESS / 2 - PLAYER_RADIUS * 0.5) {
+        const diffRight = lx - half;
+        if (Math.abs(diffRight) < minWallDist) {
+          lx = half + (diffRight >= 0 ? minWallDist : -minWallDist);
+        }
+      }
+
+      const w = toWorld(lx, lz, bunker);
+      outX = w.x;
+      outZ = w.z;
+    }
+  }
+
+  return { x: outX, z: outZ };
+}
+
 function getPlayerBunker(x, z) {
   for (const b of BUNKERS) {
-    if (GamePhysics.isInsideBunker(x, z, b)) return b;
+    if (isInsideBunkerZone(x, z, b)) return b;
   }
   return null;
 }
@@ -54,12 +133,9 @@ function isPlayerProtected(player) {
   return player.eyeHeight <= BUNKER_WALL_HEIGHT + 0.08;
 }
 
-function findFreeBunker(excludedPlayerId = null) {
+function findFreeBunker() {
   const occupiedIds = new Set(
-    Object.values(players)
-      .filter((p) => p.id !== excludedPlayerId)
-      .map((p) => p.currentBunkerId)
-      .filter(Boolean)
+    Object.values(players).map((p) => p.currentBunkerId).filter(Boolean)
   );
   return BUNKERS.find((b) => !occupiedIds.has(b.id)) || BUNKERS[0];
 }
@@ -69,7 +145,7 @@ io.on('connection', (socket) => {
   if (!startBunker.owner) startBunker.owner = socket.id;
 
   // کمی عقب‌تر از دیواره جلویی قرار می‌گیرد تا داخل پناهگاه باشد
-  const spawnPos = GamePhysics.toWorld(0, 0.3, startBunker);
+  const spawnPos = toWorld(0, 0.3, startBunker);
 
   players[socket.id] = {
     id: socket.id,
@@ -80,7 +156,6 @@ io.on('connection', (socket) => {
     hp: 100,
     ammo: 5,
     currentBunkerId: startBunker.id,
-    lastCorrectionAt: 0,
     color: `hsl(${Math.floor(Math.random() * 360)}, 75%, 55%)`
   };
 
@@ -97,43 +172,20 @@ io.on('connection', (socket) => {
     const p = players[socket.id];
     if (!p || p.hp <= 0) return;
 
-    const requestedX = Number(data?.x);
-    const requestedZ = Number(data?.z);
-    const targetX = Number.isFinite(requestedX) ? requestedX : p.x;
-    const targetZ = Number.isFinite(requestedZ) ? requestedZ : p.z;
-    const occupiedBunkerIds = BUNKERS.filter((bunker) =>
-      Object.values(players).some(
-        (other) => other.id !== socket.id && other.hp > 0 && GamePhysics.isInsideBunker(other.x, other.z, bunker)
-      )
-    ).map((bunker) => bunker.id);
-    const resolved = GamePhysics.movePlayer(
-      p.x,
-      p.z,
-      targetX - p.x,
-      targetZ - p.z,
-      BUNKERS,
-      occupiedBunkerIds
-    );
-    let nextX = resolved.x;
-    let nextZ = resolved.z;
-    const correctionDistance = Math.hypot(targetX - nextX, targetZ - nextZ);
-    const now = Date.now();
-    if (correctionDistance >= 1.2 && now - p.lastCorrectionAt >= 500) {
-      p.lastCorrectionAt = now;
-      socket.emit('stateCorrection', { x: nextX, z: nextZ });
-    }
+    let nextX = Math.max(-18, Math.min(18, Number(data.x) || 0));
+    let nextZ = Math.max(-18, Math.min(18, Number(data.z) || 0));
+
+    const collided = resolveBunkerCollisions(nextX, nextZ);
+    nextX = collided.x;
+    nextZ = collided.z;
 
     const targetBunker = getPlayerBunker(nextX, nextZ);
 
     if (targetBunker) {
       const someoneInside = Object.values(players).some(
-        (other) => other.id !== socket.id && other.hp > 0 && GamePhysics.isInsideBunker(other.x, other.z, targetBunker)
+        (other) => other.id !== socket.id && other.hp > 0 && isInsideBunkerZone(other.x, other.z, targetBunker)
       );
       if (someoneInside) {
-        if (Math.hypot(targetX - p.x, targetZ - p.z) >= 1.2 && now - p.lastCorrectionAt >= 500) {
-          p.lastCorrectionAt = now;
-          socket.emit('stateCorrection', { x: p.x, z: p.z });
-        }
         return;
       }
 
@@ -148,10 +200,8 @@ io.on('connection', (socket) => {
 
     p.x = nextX;
     p.z = nextZ;
-    const nextYaw = Number(data?.yaw);
-    const nextEyeHeight = Number(data?.eyeHeight);
-    if (Number.isFinite(nextYaw)) p.yaw = nextYaw;
-    if (Number.isFinite(nextEyeHeight)) p.eyeHeight = Math.max(0.45, Math.min(1.65, nextEyeHeight));
+    p.yaw = Number(data.yaw) || 0;
+    p.eyeHeight = Math.max(0.45, Math.min(1.65, Number(data.eyeHeight) || 1.55));
   });
 
   socket.on('throwBall', (throwData) => {
@@ -223,7 +273,7 @@ setInterval(() => {
 
     if (b.y <= BUNKER_WALL_HEIGHT) {
       for (const bunker of BUNKERS) {
-        if (!GamePhysics.isInsideBunker(prevX, prevZ, bunker) && GamePhysics.isInsideBunker(b.x, b.z, bunker)) {
+        if (!isInsideBunkerZone(prevX, prevZ, bunker) && isInsideBunkerZone(b.x, b.z, bunker)) {
           b.x = prevX;
           b.z = prevZ;
           b.vx *= -0.5;
@@ -250,20 +300,13 @@ setInterval(() => {
             if (p.hp === 0) {
               setTimeout(() => {
                 if (!players[p.id]) return;
-                const respBunker = findFreeBunker(p.id);
-                const rPos = GamePhysics.toWorld(0, 0.3, respBunker);
-                if (BUNKERS.some((bunker) => bunker.owner === p.id)) {
-                  BUNKERS.find((bunker) => bunker.owner === p.id).owner = null;
-                }
-                respBunker.owner = p.id;
-                p.currentBunkerId = respBunker.id;
-                p.yaw = respBunker.rotY;
+                const respBunker = findFreeBunker();
+                const rPos = toWorld(0, 0.3, respBunker);
                 p.hp = 100;
                 p.ammo = 5;
                 p.x = rPos.x;
                 p.z = rPos.z;
                 p.eyeHeight = 1.55;
-                io.emit('bunkersUpdate', BUNKERS);
                 io.emit('playerRespawn', p);
               }, 3000);
             }
@@ -291,6 +334,7 @@ setInterval(() => {
 }, 1000 / 30);
 
 const PORT = process.env.PORT || 3000;
+
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Bunker Ball Server -> http://localhost:${PORT}`);
+  console.log(`Flaven Server running on port ${PORT}`);
 });
