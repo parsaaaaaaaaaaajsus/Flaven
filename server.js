@@ -58,9 +58,7 @@ function toLocal(x, z, bunker) {
 }
 
 function toWorld(lx, lz, bunker) {
-  // چرخش مستقیم +rotY حول محور Y:
-  // x = lx cos θ + lz sin θ
-  // z = -lx sin θ + lz cos θ
+  // چرخش مستقیم +rotY حول محور Y
   const c = Math.cos(bunker.rotY);
   const s = Math.sin(bunker.rotY);
   return {
@@ -334,5 +332,5 @@ setInterval(() => {
 }, 1000 / 30);
 
 server.listen(3000, '0.0.0.0', () => {
-    console.log('Bunker Ball Server -> http://localhost:3000');
-  });
+  console.log('Bunker Ball Server -> http://localhost:3000');
+});
