@@ -333,6 +333,7 @@ setInterval(() => {
   });
 }, 1000 / 30);
 
-server.listen(3000, '0.0.0.0', () => {
-    console.log('Bunker Ball Server -> http://localhost:3000');
+const port = Number(process.env.PORT) || 3000;
+server.listen(port, '0.0.0.0', () => {
+    console.log(`Bunker Ball Server -> http://localhost:${port}`);
   });
