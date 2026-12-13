@@ -44,6 +44,7 @@
   <div id="msg"></div>
 
   <script src="/socket.io/socket.io.js"></script>
+  <script src="/physics.js"></script>
   <script type="importmap">
     {
       "imports": {
@@ -63,6 +64,7 @@
     let pitch = 0;
     const myPos = { x: 0, z: 9 };
     let latestBunkers = [];
+    let occupiedBunkerIds = [];
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x18202c);
@@ -96,13 +98,18 @@
     const wallT = 0.25;
     const span = 3.2;
     const half = span / 2;
-    const playerRadius = 0.42;
-    const minWallDist = wallT / 2 + playerRadius;
 
     function buildBunkers(bunkers) {
       if (!bunkers) return;
       latestBunkers = bunkers;
-      Object.values(bunkerMeshes).forEach((g) => scene.remove(g));
+      Object.values(bunkerMeshes).forEach((g) => {
+        scene.remove(g);
+        g.traverse((child) => {
+          child.geometry?.dispose();
+          if (Array.isArray(child.material)) child.material.forEach((material) => material.dispose());
+          else child.material?.dispose();
+        });
+      });
       for (const k in bunkerMeshes) delete bunkerMeshes[k];
 
       bunkers.forEach((b) => {
@@ -136,54 +143,16 @@
       });
     }
 
-    function applyWallCollision(x, z) {
-      let outX = x;
-      let outZ = z;
-
-      for (const b of latestBunkers) {
-        const dx = outX - b.x;
-        const dz = outZ - b.z;
-        const c = Math.cos(b.rotY);
-        const s = Math.sin(b.rotY);
-        let lx = dx * c - dz * s;
-        let lz = dx * s + dz * c;
-
-        if (Math.abs(lx) <= half + playerRadius + 0.2 && Math.abs(lz) <= half + playerRadius + 0.2) {
-          if (Math.abs(lx) <= half + wallT / 2 + playerRadius * 0.6) {
-            const diffFront = lz - (-half);
-            if (Math.abs(diffFront) < minWallDist) {
-              lz = -half + (diffFront >= 0 ? minWallDist : -minWallDist);
-            }
-          }
-
-          if (lz <= half + playerRadius * 0.5 && lz >= -half - wallT / 2 - playerRadius * 0.5) {
-            const diffLeft = lx - (-half);
-            if (Math.abs(diffLeft) < minWallDist) {
-              lx = -half + (diffLeft >= 0 ? minWallDist : -minWallDist);
-            }
-          }
-
-          if (lz <= half + playerRadius * 0.5 && lz >= -half - wallT / 2 - playerRadius * 0.5) {
-            const diffRight = lx - half;
-            if (Math.abs(diffRight) < minWallDist) {
-              lx = half + (diffRight >= 0 ? minWallDist : -minWallDist);
-            }
-          }
-
-          outX = b.x + (lx * c + lz * s);
-          outZ = b.z + (-lx * s + lz * c);
-        }
-      }
-
-      return { x: outX, z: outZ };
-    }
-
     const otherMeshes = {};
     function ensureOtherMesh(p) {
       if (otherMeshes[p.id]) return otherMeshes[p.id];
       const geom = new THREE.BoxGeometry(0.7, 1, 0.7);
       geom.translate(0, 0.5, 0);
       const mesh = new THREE.Mesh(geom, new THREE.MeshStandardMaterial({ color: p.color || 0xff6b6b }));
+      mesh.position.set(p.x, 0, p.z);
+      mesh.userData.targetPosition = new THREE.Vector3(p.x, 0, p.z);
+      mesh.userData.targetYaw = p.yaw;
+      mesh.userData.targetHeight = Math.max(0.35, p.eyeHeight);
       scene.add(mesh);
       otherMeshes[p.id] = mesh;
       return mesh;
@@ -199,9 +168,12 @@
         seen.add(b.id);
         if (!ballMeshes[b.id]) {
           ballMeshes[b.id] = new THREE.Mesh(ballGeom, ballMat);
+          ballMeshes[b.id].position.set(b.x, b.y, b.z);
+          ballMeshes[b.id].userData.targetPosition = new THREE.Vector3(b.x, b.y, b.z);
           scene.add(ballMeshes[b.id]);
+        } else {
+          ballMeshes[b.id].userData.targetPosition.set(b.x, b.y, b.z);
         }
-        ballMeshes[b.id].position.set(b.x, b.y, b.z);
       });
       Object.keys(ballMeshes).forEach((id) => {
         if (!seen.has(id)) {
@@ -260,12 +232,20 @@
       if (p.id === myId) {
         myPos.x = p.x;
         myPos.z = p.z;
+        yaw = p.yaw;
+        pitch = 0;
         hp = p.hp;
         ammo = p.ammo;
         eyeHeight = p.eyeHeight;
         showMsg('برگشتی به بازی!');
         updateHud(false);
       }
+    });
+
+    socket.on('stateCorrection', (state) => {
+      if (Math.hypot(state.x - myPos.x, state.z - myPos.z) < 1.2) return;
+      myPos.x = state.x;
+      myPos.z = state.z;
     });
 
     socket.on('playerLeft', (id) => {
@@ -277,6 +257,9 @@
 
     socket.on('worldSync', (world) => {
       const activeIds = new Set();
+      occupiedBunkerIds = world.players
+        .filter((p) => p.id !== myId && p.hp > 0 && p.currentBunkerId)
+        .map((p) => p.currentBunkerId);
       world.players.forEach((p) => {
         activeIds.add(p.id);
         if (p.id === myId) {
@@ -285,9 +268,9 @@
           return;
         }
         const m = ensureOtherMesh(p);
-        m.position.set(p.x, 0, p.z);
-        m.rotation.y = p.yaw;
-        m.scale.set(1, Math.max(0.35, p.eyeHeight), 1);
+        m.userData.targetPosition.set(p.x, 0, p.z);
+        m.userData.targetYaw = p.yaw;
+        m.userData.targetHeight = Math.max(0.35, p.eyeHeight);
       });
       Object.keys(otherMeshes).forEach((id) => {
         if (!activeIds.has(id)) {
@@ -342,6 +325,9 @@
       }
     });
     window.addEventListener('keyup', (e) => (keys[e.key.toLowerCase()] = false));
+    window.addEventListener('blur', () => {
+      Object.keys(keys).forEach((key) => (keys[key] = false));
+    });
 
     function throwBall() {
       const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(pitch, yaw, 0, 'YXZ')).normalize();
@@ -356,11 +342,15 @@
       });
     }
 
-    function animate() {
+    let lastFrameTime = 0;
+    let networkTimer = 0;
+    function animate(timestamp) {
       requestAnimationFrame(animate);
+      const dt = lastFrameTime ? Math.min((timestamp - lastFrameTime) / 1000, 0.05) : 0;
+      lastFrameTime = timestamp;
 
       if (hp > 0) {
-        const baseSpeed = keys['shift'] ? 0.14 : 0.075;
+        const baseSpeed = keys['shift'] ? 8.4 : 4.5;
         const crouchFactor = eyeHeight < 0.9 ? 0.55 : 1.0;
         const speed = baseSpeed * crouchFactor;
 
@@ -374,31 +364,58 @@
         if (forward !== 0 || right !== 0) {
           const sinY = Math.sin(yaw);
           const cosY = Math.cos(yaw);
-          let nx = myPos.x + (-sinY * forward + cosY * right) * speed;
-          let nz = myPos.z + (-cosY * forward - sinY * right) * speed;
-          nx = Math.max(-18, Math.min(18, nx));
-          nz = Math.max(-18, Math.min(18, nz));
+          let moveX = -sinY * forward + cosY * right;
+          let moveZ = -cosY * forward - sinY * right;
+          const moveLength = Math.hypot(moveX, moveZ);
+          moveX /= moveLength;
+          moveZ /= moveLength;
 
-          const col = applyWallCollision(nx, nz);
-          myPos.x = col.x;
-          myPos.z = col.z;
+          const next = GamePhysics.movePlayer(
+            myPos.x,
+            myPos.z,
+            moveX * speed * dt,
+            moveZ * speed * dt,
+            latestBunkers,
+            occupiedBunkerIds
+          );
+          myPos.x = next.x;
+          myPos.z = next.z;
         }
 
         camera.position.set(myPos.x, eyeHeight, myPos.z);
         camera.rotation.y = yaw;
         camera.rotation.x = pitch;
 
-        socket.emit('updateState', {
-          x: myPos.x,
-          z: myPos.z,
-          yaw,
-          eyeHeight
-        });
+        networkTimer += dt;
+        if (networkTimer >= 0.05) {
+          networkTimer %= 0.05;
+          socket.emit('updateState', {
+            x: myPos.x,
+            z: myPos.z,
+            yaw,
+            eyeHeight
+          });
+        }
       }
+
+      const interpolation = 1 - Math.exp(-14 * dt);
+      Object.values(otherMeshes).forEach((mesh) => {
+        const target = mesh.userData.targetPosition;
+        mesh.position.lerp(target, interpolation);
+        const yawDelta = Math.atan2(
+          Math.sin(mesh.userData.targetYaw - mesh.rotation.y),
+          Math.cos(mesh.userData.targetYaw - mesh.rotation.y)
+        );
+        mesh.rotation.y += yawDelta * interpolation;
+        mesh.scale.y += (mesh.userData.targetHeight - mesh.scale.y) * interpolation;
+      });
+      Object.values(ballMeshes).forEach((mesh) => {
+        mesh.position.lerp(mesh.userData.targetPosition, interpolation);
+      });
 
       renderer.render(scene, camera);
     }
-    animate();
+    requestAnimationFrame(animate);
 
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
